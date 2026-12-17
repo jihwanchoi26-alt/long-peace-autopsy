@@ -16,6 +16,7 @@ THREE.Mesh.prototype.raycast = acceleratedRaycast;
 const NEAR_MISS = 0.012;
 const SOFT_BEHIND_BONE = 0.03;
 
+const BACK_ON_TABLE = -0.006; // 등의 월드 높이(검안대 윗면 = 0)
 const TARGET_HEIGHT = 1.74;   // 직립 기준 신장(m). 검안대 크기에 맞춘 값.
 // 산소가 빠진 정맥혈 — 형광빛이 아니라 검붉은 색이어야 피처럼 보인다
 const BLOOD = new THREE.Color('#6e0f17');
@@ -123,8 +124,10 @@ export function createBodyModel(scene, model, opts = {}) {
       model.updateWorldMatrix(true, true);
       const fixed = boxInSpace(partMeshes, content);
       const c = fixed.getCenter(new THREE.Vector3());
-      // 발끝을 y=0 에, 좌우·앞뒤 중심을 원점에 맞춘다.
-      model.position.sub(new THREE.Vector3(c.x, fixed.min.y, c.z));
+      // 발끝을 y=0 에, 좌우 중심을 원점에 맞춘다. 앞뒤는 중심이 아니라 **등(가장 뒤쪽 면)**을
+      // 검안대 윗면에 붙인다 — 중심을 맞추면 몸 두께의 절반이 대 속으로 들어가 묻혀 보인다.
+      // 눕히면 로컬 z 가 월드 높이가 된다(월드 y = root.y + z). 살이 대에 눌린 느낌만 남기게 6mm 만 잠기게 한다.
+      model.position.sub(new THREE.Vector3(c.x, fixed.min.y, fixed.min.z - (BACK_ON_TABLE - root.position.y)));
       model.updateWorldMatrix(true, true);
     }
   }
