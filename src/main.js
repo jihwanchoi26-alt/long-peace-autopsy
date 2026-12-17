@@ -6,6 +6,7 @@ import { loadBody } from './scene/body/loadBody.js';
 import { INTERNAL_PARTS } from './scene/body/parts.js';
 import * as report from './ui/report.js';
 import { createAudio } from './audio.js';
+import { createTouchControls, isTouchDevice } from './touch.js';
 
 /* ════════ 수술실 ════════ */
 const canvas = document.getElementById('gl');
@@ -35,6 +36,18 @@ loadBody(stage.scene).then((model) => {
   loader.classList.add('done');
   setTimeout(() => { loader.style.display = 'none'; }, 1200);
 });
+
+/* ════════ 터치 ════════ */
+// 터치스크린이면 처음부터 터치 모드. 마우스 없는 기기에서 손가락이 먼저 닿아도 전환한다.
+let touch = isTouchDevice();
+let started = false;     // 터치 모드에서 시작 안내막을 걷었는가(포인터 락 대신)
+const setTouch = (on) => {
+  touch = on;
+  document.body.classList.toggle('touch', on);
+  document.getElementById('tabHint').textContent = on ? '닫기' : 'Tab';
+};
+setTouch(touch);
+addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch' && !touch) setTouch(true); }, true);
 
 /* ════════ 게임 상태 ════════ */
 const S = { stage: 0, found: new Set(), day: 0, cert: [null, null, null, null] };
@@ -75,11 +88,15 @@ function setHint(text) {
   void hint.offsetWidth;
   hint.classList.add('flash');
 }
-const openClipboard = (on = true) => clipboard.classList.toggle('open', on);
+const openClipboard = (on = true) => {
+  clipboard.classList.toggle('open', on);
+  document.body.classList.toggle('clip-open', on);
+  if (touch) document.getElementById('tabHint').textContent = on ? '닫기' : '열기';
+};
 const setAction = (label, run) => {
   action = label ? { label, run } : null;
   actionEl.hidden = !action;
-  if (action) actionEl.textContent = `[F] ${label}`;
+  if (action) actionEl.textContent = touch ? `${label} ▸` : `[F] ${label}`;
 };
 
 /** 모델에 실제로 들어 있는 계통만 검사 대상으로 센다(부위가 빠진 glb 에서 진행이 막히지 않게). */
@@ -176,11 +193,12 @@ function setStage(n) {
   }
   if (n === 3) {
     mode = 'form';
+    document.body.classList.add('form');
     player.unlock();
     veil.classList.add('off');
     showCert();
     openClipboard(true);
-    setHint('네 칸을 모두 맞게 채우십시오. (마우스로 선택)');
+    setHint(`네 칸을 모두 맞게 채우십시오. (${touch ? '눌러서' : '마우스로'} 선택)`);
   }
 }
 
@@ -201,7 +219,7 @@ function updateAim() {
   aimed = key;
   reticle.classList.toggle('hot', !!key);
   if (key) {
-    aimEl.innerHTML = `${PARTS[key].n}<span class="key">[E] 검안</span>`;
+    aimEl.innerHTML = `${PARTS[key].n}<span class="key">${touch ? '탭하여 검안' : '[E] 검안'}</span>`;
     aimEl.classList.add('show');
   } else {
     aimEl.classList.remove('show');
@@ -218,15 +236,80 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') {
     const m = audio.toggleMute();
     setHint(m ? '소리 꺼짐 (M)' : '소리 켜짐 (M)');
+    paintMute();
     return;
   }
   if (mode === 'form') return;
   if (e.code === 'KeyE') { examine(aimed); return; }
-  if (e.code === 'KeyF' && action) { const run = action.run; setAction(null); run(); }
+  if (e.code === 'KeyF') runAction();
 });
 
-canvas.addEventListener('click', () => { if (mode === 'play') player.lock(); });
-veil.addEventListener('click', () => { if (mode === 'play') player.lock(); });
+function runAction() {
+  if (!action) return;
+  const run = action.run;
+  setAction(null);
+  run();
+}
+
+canvas.addEventListener('click', () => { if (mode === 'play' && !touch) player.lock(); });
+veil.addEventListener('click', () => {
+  if (mode !== 'play') return;
+  if (!touch) { player.lock(); return; }
+  // 터치에는 포인터 락이 없다 — 안내막만 걷고, 되도록 전체 화면으로 띄운다
+  started = true;
+  veil.classList.add('off');
+  audio.start();
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+});
+
+// 진행 버튼과 서류철 머리는 마우스·손가락으로도 누를 수 있다
+actionEl.addEventListener('click', runAction);
+clipboard.querySelector('.clip-head').addEventListener('click', () => openClipboard(!clipboard.classList.contains('open')));
+
+/* ── 터치 버튼 ── */
+const tMute = document.getElementById('tMute');
+const paintMute = () => { tMute.classList.toggle('muted', audio.isMuted()); };
+paintMute();
+tMute.addEventListener('click', () => { audio.start(); audio.toggleMute(); paintMute(); });
+document.getElementById('tDoc').addEventListener('click', () => openClipboard(!clipboard.classList.contains('open')));
+const tExam = document.getElementById('tExam');
+tExam.addEventListener('click', () => examine(aimed));
+createTouchControls({
+  canvas, player,
+  enabled: () => touch && started && mode === 'play',
+  onTap: () => examine(aimed)
+});
+
+/* ── 서류철이 화면을 가릴 때 3D 시야의 중심을 남은 영역으로 옮긴다 ──
+ * 가로 화면에서는 서류철이 오른쪽 패널, 세로 화면에서는 아래 패널이 된다.
+ * 그냥 두면 조준선(화면 정중앙)이 서류 밑에 깔린다. 카메라 투영의 중심을 옮기면
+ * 조준 광선(카메라 정면)도 그대로 새 중심을 가리키므로 조준 판정은 건드릴 필요가 없다.
+ */
+const shift = { x: 0, y: 0 };
+function targetShift() {
+  if (!touch || !clipboard.classList.contains('open')) return { x: 0, y: 0 };
+  const r = clipboard.getBoundingClientRect();
+  if (innerWidth > innerHeight) return { x: (r.width / innerWidth) / 2, y: 0 };   // 오른쪽 패널
+  return { x: 0, y: (r.height / innerHeight) / 2 };                               // 아래 패널
+}
+stage.onFrame((t, dt) => {
+  const want = targetShift();
+  const k = 1 - Math.pow(0.002, Math.min(dt, 0.05));
+  shift.x += (want.x - shift.x) * k;
+  shift.y += (want.y - shift.y) * k;
+  if (Math.abs(shift.x) < 1e-4 && Math.abs(shift.y) < 1e-4) {
+    shift.x = shift.y = 0;
+    if (stage.camera.view?.enabled) stage.camera.clearViewOffset();
+  } else {
+    const w = innerWidth, h = innerHeight;
+    stage.camera.setViewOffset(w, h, shift.x * w, shift.y * h, w, h);
+  }
+  const cx = `${(0.5 - shift.x) * 100}%`, cy = `${(0.5 - shift.y) * 100}%`;
+  reticle.style.left = aimEl.style.left = cx;
+  reticle.style.top = cy;
+  aimEl.style.top = `calc(${cy} + 22px)`;
+  tExam.classList.toggle('hot', !!aimed);
+});
 
 document.querySelectorAll('#steps li').forEach((li) => li.addEventListener('click', () => {
   const v = +li.dataset.s;
@@ -238,7 +321,7 @@ document.querySelectorAll('#steps li').forEach((li) => li.addEventListener('clic
 stage.onFrame((t, dt) => { player.update(dt); updateAim(); });
 stage.start();
 
-render({ title: '검안 개요', sub: 'AUTOPSY OBSERVATION REPORT', html: report.placeholder() });
+render({ title: '검안 개요', sub: 'AUTOPSY OBSERVATION REPORT', html: report.placeholder(touch) });
 openClipboard(false);
 
 /* ════════ 자동 검증용 API (dev 전용) ════════ */

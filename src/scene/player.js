@@ -40,9 +40,13 @@ export function createPlayer(camera, dom, opts = {}) {
   let stepPhase = 0;               // 걸음 위상(라디안). π 마다 한 발
   let lastStep = 0;
   let roll = 0;
+  let focusTarget = null;          // 검안 중이던 부위 중심(월드)
+  let lookBack = null;             // 물러설 때 그 부위를 계속 바라보도록 돌아갈 방향 {yaw, pitch}
 
   const keys = new Set();
   let locked = false;
+  // 터치 조이스틱 입력. f: 앞(+)/뒤(-), s: 오른쪽(+)/왼쪽(-), 크기 0~1
+  const axis = { f: 0, s: 0, run: false };
 
   // ── 입력 ──
   const onKeyDown = (e) => {
@@ -54,18 +58,24 @@ export function createPlayer(camera, dom, opts = {}) {
   addEventListener('keyup', onKeyUp);
   addEventListener('blur', () => keys.clear());
 
+  /** 둘러보기 — 마우스와 터치가 함께 쓴다. sens: px 당 회전(rad) */
+  function look(dx, dy, sens = LOOK) {
+    lookBack = null;               // 사용자가 직접 둘러보면 자동 시선 보정은 그만둔다
+    if (focusing) {
+      // 둘러보기 시작하면 검안 시점에서 빠져나온다. 손을 살짝 떤 정도로는 나가지 않는다.
+      escape += Math.abs(dx) + Math.abs(dy);
+      if (escape < ESCAPE_PX) return;
+      release();
+    }
+    yaw -= dx * sens;
+    pitch = clamp(pitch - dy * sens, -PITCH_LIMIT, PITCH_LIMIT);
+  }
+
   const onMove = (e) => {
     if (!locked) return;
     // 포인터 락 직후 브라우저가 가끔 수백 px 짜리 가짜 이동을 한 번 보낸다 — 버린다
     if (Math.abs(e.movementX) > 300 || Math.abs(e.movementY) > 300) return;
-    if (focusing) {
-      // 둘러보기 시작하면 검안 시점에서 빠져나온다. 손을 살짝 떤 정도로는 나가지 않는다.
-      escape += Math.abs(e.movementX) + Math.abs(e.movementY);
-      if (escape < ESCAPE_PX) return;
-      release();
-    }
-    yaw -= e.movementX * LOOK;
-    pitch = clamp(pitch - e.movementY * LOOK, -PITCH_LIMIT, PITCH_LIMIT);
+    look(e.movementX, e.movementY);
   };
   addEventListener('mousemove', onMove);
 
@@ -114,9 +124,15 @@ export function createPlayer(camera, dom, opts = {}) {
       pitch += (focusView.pitch - pitch) * k;
       roll *= 1 - k;
     } else {
-      const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-      const s = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-      const speed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? RUN : WALK;
+      const kf = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+      const ks = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+      const run = keys.has('ShiftLeft') || keys.has('ShiftRight') || axis.run;
+      // 키보드는 늘 전속력, 조이스틱은 민 만큼만(살짝 밀면 천천히 걷는다)
+      const keyboard = kf !== 0 || ks !== 0;
+      const f = keyboard ? kf : axis.f;
+      const s = keyboard ? ks : axis.s;
+      const amount = keyboard ? 1 : Math.min(1, Math.hypot(axis.f, axis.s));
+      const speed = (run ? RUN : WALK) * amount;
       const want = new THREE.Vector3(
         Math.sin(yaw) * -f + Math.cos(yaw) * s,
         0,
@@ -143,6 +159,13 @@ export function createPlayer(camera, dom, opts = {}) {
       // 옆걸음 할 때 아주 살짝 기울어진다
       const side = vel.x * Math.cos(yaw) - vel.z * Math.sin(yaw);
       roll += (-side * 0.006 - roll) * (1 - Math.pow(0.001, d));
+
+      if (lookBack) {
+        const k = 1 - Math.pow(0.006, d);
+        yaw += shortAngle(yaw, lookBack.yaw) * k;
+        pitch += (lookBack.pitch - pitch) * k;
+        if (Math.abs(shortAngle(yaw, lookBack.yaw)) < 1e-3 && Math.abs(lookBack.pitch - pitch) < 1e-3) lookBack = null;
+      }
 
       // 검안 시점에서 돌아오는 중이면 카메라가 실제 위치를 부드럽게 따라잡는다
       camLag.multiplyScalar(Math.pow(0.004, d));
@@ -180,6 +203,7 @@ export function createPlayer(camera, dom, opts = {}) {
     p.z = clamp(p.z, -hd + 0.3, hd - 0.3);
     p.y = clamp(p.y, FLOOR_Y + 0.5, CEIL_Y - 0.35);
     const dir = new THREE.Vector3().subVectors(view.tgt, p);
+    focusTarget = view.tgt.clone();
     focusView = {
       pos: p,
       yaw: Math.atan2(-dir.x, -dir.z),
@@ -202,14 +226,22 @@ export function createPlayer(camera, dom, opts = {}) {
     focusView = null;
     pos.copy(saved.pos);
     if (instant) {
+      lookBack = null;
       camLag.set(0, 0, 0);
       yaw = saved.yaw;
       pitch = saved.pitch;
       camera.position.copy(pos);
     } else {
       camLag.subVectors(camera.position, pos);
-      // 고개를 숙이고 있던 각도는 일어서면서 자연스럽게 풀린다
-      pitch = clamp(pitch, -0.9, PITCH_LIMIT);
+      // 한 발 물러서면서도 방금 보던 부위를 계속 바라본다.
+      // 들여다보던 각도를 그대로 두면 선 자리에서는 바닥을 내려다보게 된다.
+      if (focusTarget) {
+        const dir = new THREE.Vector3().subVectors(focusTarget, pos);
+        lookBack = {
+          yaw: Math.atan2(-dir.x, -dir.z),
+          pitch: clamp(Math.atan2(dir.y, Math.hypot(dir.x, dir.z)), -1.2, PITCH_LIMIT)
+        };
+      }
     }
   }
 
@@ -224,6 +256,7 @@ export function createPlayer(camera, dom, opts = {}) {
 
   /** 자동 검증·연출용 — 특정 월드 좌표를 바라보게 한다. */
   function lookAt(target) {
+    lookBack = null;
     const dir = new THREE.Vector3().subVectors(target, camera.position);
     yaw = Math.atan2(-dir.x, -dir.z);
     pitch = clamp(Math.atan2(dir.y, Math.hypot(dir.x, dir.z)), -PITCH_LIMIT, PITCH_LIMIT);
@@ -243,8 +276,10 @@ export function createPlayer(camera, dom, opts = {}) {
   camera.position.copy(pos);
   camera.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
 
+  function setAxis(f, s, run) { axis.f = f; axis.s = s; axis.run = run; }
+
   return {
-    update, aimRay, focus, release, lock, unlock, lookAt, teleport,
+    update, aimRay, focus, release, lock, unlock, lookAt, teleport, look, setAxis,
     isLocked: () => locked,
     isFocused: () => focusing,
     position: () => camera.position

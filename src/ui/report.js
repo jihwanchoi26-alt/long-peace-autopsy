@@ -2,11 +2,13 @@ import { PARTS, TIMELINE, CERT } from '../data/content.js';
 
 export const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
-export function placeholder() {
+export function placeholder(touch = false) {
   return `<p class="placeholder">검안대 위에 시신이 놓여 있다.<br>
 사망자는 유럽의 「긴 평화」. 1871년부터 1914년까지 43년간, 강대국 사이에 큰 전쟁이 한 번도 없었다.<br><br>
 가슴에 총상 하나. 그 밖에 눈에 띄는 손상은 없다.<br><br>
-시신에 다가가 부위를 조준하고 <b>E</b> 로 검안을 시작하십시오. 진행은 <b>F</b>, 이 서류철은 <b>Tab</b> 으로 여닫습니다.</p>`;
+${touch
+    ? '시신에 다가가 조준선을 부위에 맞추고 화면을 <b>탭</b> 하여 검안을 시작하십시오. 이 서류철은 머리 부분을 눌러 여닫습니다.'
+    : '시신에 다가가 부위를 조준하고 <b>E</b> 로 검안을 시작하십시오. 진행은 <b>F</b>, 이 서류철은 <b>Tab</b> 으로 여닫습니다.'}</p>`;
 }
 
 /** 확보한 장기 소견 목록 */

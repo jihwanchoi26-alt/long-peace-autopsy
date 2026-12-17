@@ -2,7 +2,10 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0c1012">
 <title>부검참관보고서 — 「긴 평화」의 죽음</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/src/styles.css">
@@ -26,15 +29,23 @@
 
 <div class="hud-bottom">
   <span class="hint" id="hint">시신에 다가가 가슴의 총상을 조준하십시오.</span>
-  <span class="action" id="action" hidden></span>
+  <button type="button" class="action" id="action" hidden></button>
 </div>
+
+<!-- 터치 조작 — 터치스크린에서만 보인다 -->
+<div class="stick" id="stick" aria-hidden="true"><div class="knob"></div></div>
+<div class="tpad" id="tpad">
+  <button type="button" class="tbtn tdoc" id="tDoc" aria-label="서류철 열기·닫기">서류</button>
+  <button type="button" class="tbtn texam" id="tExam" aria-label="조준한 부위 검안">검안</button>
+</div>
+<button type="button" class="tbtn tmute" id="tMute" aria-label="소리 켜기·끄기">♪</button>
 
 <section class="clipboard" id="clipboard">
   <div class="clip-head">
     <span class="clip-metal" aria-hidden="true"></span>
     <span class="k" id="docTitle">검안 개요</span>
     <span class="sub" id="docSub">AUTOPSY OBSERVATION REPORT</span>
-    <span class="tab-hint">Tab</span>
+    <span class="tab-hint" id="tabHint">Tab</span>
   </div>
   <div class="scroll" id="scroll"><div id="view"></div></div>
 </section>
@@ -42,10 +53,15 @@
 <div class="veil" id="veil">
   <div class="veil-card">
     <p class="place">수술실 · 제3호실</p>
-    <p class="go">화면을 클릭하면 검안을 시작합니다</p>
-    <p class="keys">
+    <p class="go"><span class="desk-only">화면을 클릭하면</span><span class="touch-only">화면을 누르면</span> 검안을 시작합니다</p>
+    <p class="keys keys-desk">
       이동 <b>W A S D</b> · 뛰기 <b>Shift</b> · 둘러보기 <b>마우스</b><br>
       검안 <b>E</b> · 진행 <b>F</b> · 서류철 <b>Tab</b> · 소리 <b>M</b> · 빠져나오기 <b>Esc</b>
+    </p>
+    <p class="keys keys-touch">
+      화면 <b>왼쪽</b>을 누른 채 끌면 이동 · 끝까지 밀면 뛰기<br>
+      <b>오른쪽</b>을 끌어 둘러보기 · 조준선이 부위에 닿으면 <b>탭</b> 하여 검안<br>
+      서류철은 머리 부분을 눌러 여닫기 · 가로 화면을 권합니다
     </p>
   </div>
 </div>
