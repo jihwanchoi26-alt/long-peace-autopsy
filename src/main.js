@@ -5,13 +5,19 @@ import { createPlayer } from './scene/player.js';
 import { loadBody } from './scene/body/loadBody.js';
 import { INTERNAL_PARTS } from './scene/body/parts.js';
 import * as report from './ui/report.js';
+import { createAudio } from './audio.js';
 
 /* ════════ 수술실 ════════ */
 const canvas = document.getElementById('gl');
 const stage = createStage(canvas);
+const audio = createAudio();
 const player = createPlayer(stage.camera, canvas, {
   blockers: stage.room.blockers,
-  onLockChange: (locked) => { veil.hidden = locked || mode === 'form'; }
+  onLockChange: (locked) => {
+    veil.classList.toggle('off', locked || mode === 'form');
+    if (locked) audio.start();
+  },
+  onStep: (s) => audio.step(s)
 });
 
 let body = null;
@@ -24,7 +30,10 @@ loadBody(stage.scene).then((model) => {
   const refreshViews = () => { views = model.buildViews(stage.camera); };
   refreshViews();
   stage.onResize(refreshViews);   // 종횡비가 바뀌면 프리셋 거리도 다시 계산
-  document.getElementById('loader').style.display = 'none';
+  // 로딩 화면은 툭 꺼지지 않고 걷힌다 — 수술실 조명이 들어오는 느낌
+  const loader = document.getElementById('loader');
+  loader.classList.add('done');
+  setTimeout(() => { loader.style.display = 'none'; }, 1200);
 });
 
 /* ════════ 게임 상태 ════════ */
@@ -44,10 +53,27 @@ const docTitle = document.getElementById('docTitle');
 const docSub = document.getElementById('docSub');
 
 function render({ title, sub, html }) {
+  const changed = docTitle.textContent !== title;
   docTitle.textContent = title;
   docSub.textContent = sub;
   view.innerHTML = html;
   document.getElementById('scroll').scrollTop = 0;
+  if (changed) {
+    audio.paper();
+    // 새 서류로 넘어가는 느낌 — 본문이 살짝 올라오며 나타난다
+    view.classList.remove('turn');
+    void view.offsetWidth;
+    view.classList.add('turn');
+  }
+}
+
+/** 안내 문구 — 바뀔 때마다 한 번 깜박여 눈이 가게 한다 */
+function setHint(text) {
+  if (hint.textContent === text) return;
+  hint.textContent = text;
+  hint.classList.remove('flash');
+  void hint.offsetWidth;
+  hint.classList.add('flash');
 }
 const openClipboard = (on = true) => clipboard.classList.toggle('open', on);
 const setAction = (label, run) => {
@@ -74,11 +100,11 @@ function examine(key) {
   showPart(key);
   player.focus(views[key]);
   if (S.stage === 0 && key === 'wound') {
-    hint.textContent = '상처 하나로는 설명되지 않습니다.';
+    setHint('상처 하나로는 설명되지 않습니다.');
     setAction('개복하기', () => setStage(1));
   }
   if (S.stage === 1 && internalsInModel().every((k) => S.found.has(k))) {
-    hint.textContent = '세 소견이 모두 확보되었습니다.';
+    setHint('세 소견이 모두 확보되었습니다.');
     setAction('37일 타임라인', () => setStage(2));
   }
 }
@@ -90,10 +116,11 @@ function paintDays() {
   if (last) last.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   if (S.day >= TIMELINE.length) {
     document.getElementById('tlEnd').style.display = '';
-    hint.textContent = '전신 마비 — 사망.';
+    audio.silenceAlarm();
+    setHint('전신 마비 — 사망.');
     setAction('사인 판정서 작성', () => setStage(3));
   } else {
-    hint.textContent = `${S.day} / ${TIMELINE.length}일차 경과`;
+    setHint(`${S.day} / ${TIMELINE.length}일차 경과`);
     setAction('다음 날짜', () => { S.day++; paintDays(); });
   }
 }
@@ -120,7 +147,7 @@ function showCert() {
 function checkFinal() {
   if (!CERT.every((c, i) => S.cert[i] === c.ans)) return;
   document.getElementById('final').innerHTML = report.finalVerdict();
-  hint.textContent = '판정 완료.';
+  setHint('판정 완료.');
   setAction('처음부터', () => location.reload());
   document.getElementById('final').scrollIntoView({ behavior: 'smooth' });
 }
@@ -134,9 +161,10 @@ function setStage(n) {
   setAction(null);
   if (n === 1) {
     if (body) body.open();
+    audio.thud();
     player.release();
     showPart('wound');
-    hint.textContent = '① ② ③ 세 계통을 조준해 검안하십시오.';
+    setHint('① ② ③ 세 계통을 조준해 검안하십시오.');
     if (internalsInModel().length === 0) setAction('37일 타임라인', () => setStage(2));
   }
   if (n === 2) {
@@ -149,10 +177,10 @@ function setStage(n) {
   if (n === 3) {
     mode = 'form';
     player.unlock();
-    veil.hidden = true;
+    veil.classList.add('off');
     showCert();
     openClipboard(true);
-    hint.textContent = '네 칸을 모두 맞게 채우십시오. (마우스로 선택)';
+    setHint('네 칸을 모두 맞게 채우십시오. (마우스로 선택)');
   }
 }
 
@@ -187,6 +215,11 @@ addEventListener('keydown', (e) => {
     openClipboard(!clipboard.classList.contains('open'));
     return;
   }
+  if (e.code === 'KeyM') {
+    const m = audio.toggleMute();
+    setHint(m ? '소리 꺼짐 (M)' : '소리 켜짐 (M)');
+    return;
+  }
   if (mode === 'form') return;
   if (e.code === 'KeyE') { examine(aimed); return; }
   if (e.code === 'KeyF' && action) { const run = action.run; setAction(null); run(); }
@@ -211,7 +244,7 @@ openClipboard(false);
 /* ════════ 자동 검증용 API (dev 전용) ════════ */
 const api = {
   /** 검안대 옆으로 이동한다. */
-  approach() { player.release(); player.teleport(1.05, 0.25); },
+  approach() { player.release(true); player.teleport(1.05, 0.25); },
 
   /**
    * 부위를 바라보고 검안한다 — 조준선이 실제로 그 부위를 잡았을 때만 검안이 된다.
@@ -219,7 +252,7 @@ const api = {
    */
   examine(key) {
     if (!body || !views[key]) return null;
-    player.release();
+    player.release(true);
     // 그 부위를 실제로 조준할 수 있는 지점을 찾는다. 계통끼리 영역이 겹치므로
     // (척수 중심이 심장 히트박스 안에 들어가는 식) 한 점만으로는 부족하다.
     for (const point of body.aimPoints(key)) {
@@ -234,6 +267,7 @@ const api = {
   },
   act() { if (action) { const run = action.run; setAction(null); run(); return true; } return false; },
   actionLabel: () => action?.label ?? null,
+  settled: () => !body || body.isSettled(),
   aimedPart: () => aimed,
   stage: () => S.stage,
   found: () => [...S.found],

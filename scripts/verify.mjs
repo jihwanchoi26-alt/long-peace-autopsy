@@ -134,7 +134,8 @@ try {
 
   // ── 내부검사 ──
   await page.evaluate(() => window.__autopsy.api.act());
-  await sleep(600);
+  // 개복은 1초 남짓에 걸쳐 표피가 걷힌다 — 전환이 끝난 뒤의 상태를 본다
+  await page.waitForFunction('window.__autopsy.api.settled()', { timeout: 15000 });
   const opened = await page.evaluate(() => {
     const m = window.__autopsy.model;
     const op = (k) => m.meshes[k][0].material.opacity;

@@ -25,7 +25,7 @@ export function createStage(canvas) {
 
   const scene = new THREE.Scene();
   // 방이 보여야 하므로 원본(0.13)보다 훨씬 옅게. 그래도 구석은 어둠에 잠긴다.
-  scene.fog = new THREE.FogExp2(lin(0x0c1012), 0.045);
+  scene.fog = new THREE.FogExp2(lin(0x0c1012), 0.03);
   // 1인칭이라 화각을 넓혔다. near 를 너무 작게 잡으면 깊이 정밀도가 떨어져
   // 바닥에 붙은 배수구 같은 것이 깜박인다(z-fighting).
   const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 60);
@@ -69,10 +69,16 @@ export function createStage(canvas) {
   const under = new THREE.PointLight(lin(0x1e3b44), 0.6 * L, 5, 1);
   under.position.set(0, -0.7, 0);
   scene.add(under);
-  // 방 전체를 아주 낮게 깔아 주는 천장 조명
-  const ceiling = new THREE.PointLight(lin(0x9fb6c4), 1.0 * L, 20, 1);
-  ceiling.position.set(0, CEIL_Y - 0.3, 0);
-  scene.add(ceiling);
+  // 천장 형광등 — 발광 패널이 있는 줄마다 하나씩. 방을 고르게, 그러나 낮게 깐다.
+  for (const p of room.lights.trofferRows) {
+    const l = new THREE.PointLight(lin(0xb4c6ce), 0.55 * L, 9, 1.2);
+    l.position.copy(p);
+    scene.add(l);
+  }
+  // X선 판독기의 차가운 백라이트가 벽과 바닥을 살짝 물들인다
+  const xrayLight = new THREE.PointLight(lin(0xcfe6f0), 0.35 * L, 3.2, 1.6);
+  xrayLight.position.copy(room.lights.xray);
+  scene.add(xrayLight);
 
   // — 루프 —
   const frameHooks = [];
@@ -131,6 +137,7 @@ export function createStage(canvas) {
     resize();
     const dt = last ? (t - last) / 1000 : 0.016;
     last = t;
+    room.update(t);
     for (const fn of frameHooks) fn(t, dt);
     renderer.render(scene, camera);
     if (dt > 0) window45.push(dt * 1000);

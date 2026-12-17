@@ -1,14 +1,37 @@
 import * as THREE from 'three';
 import { glowSprite } from '../textures.js';
 import { fitRadius } from '../framing.js';
-import { lin } from '../palette.js';
 import {
   ALL_PARTS, INTERNAL_PARTS, SURFACE_PARTS, VIEW_ANGLES, WOUND_ANCHOR,
   boxInSpace, partKeyFor
 } from './parts.js';
 
 const TARGET_HEIGHT = 1.74;   // 직립 기준 신장(m). 검안대 크기에 맞춘 값.
-const BLOOD = lin(0x7d1420);
+// 산소가 빠진 정맥혈 — 형광빛이 아니라 검붉은 색이어야 피처럼 보인다
+const BLOOD = new THREE.Color('#6e0f17');
+
+/**
+ * 조직 톤. glb 가 머티리얼을 주지 않으면(받은 모델이 그랬다) GLTFLoader 의 기본값 —
+ * 텍스처 없는 순백 — 이 되어 석고상처럼 보인다. 그럴 때만 부위별 색을 입힌다.
+ * 텍스처나 고유 색이 있는 모델은 손대지 않는다.
+ * 색은 sRGB 로 적는다(ColorManagement 가 선형으로 바꿔 준다).
+ */
+const TISSUE = {
+  // 무영등이 아주 밝아서 실제보다 한 톤 어둡게 잡는다(그래야 화면에서 석고처럼 날아가지 않는다)
+  skin:   { color: '#a8988b', roughness: 0.66 },   // 혈색이 빠진 사체 피부 — 회황색
+  limbs:  { color: '#a09084', roughness: 0.68 },   // 말단은 조금 더 탁하고 어둡다
+  bone:   { color: '#ddd3bd', roughness: 0.5 },    // 상아색
+  vessel: { color: '#7c1c24', roughness: 0.38 },   // 심장·혈관 — 젖은 근육
+  nerve:  { color: '#d9c48a', roughness: 0.45 }    // 신경·척수 — 노르스름한 백색
+};
+function applyTissue(mat, part) {
+  const t = TISSUE[part];
+  if (!t || mat.map || !mat.color) return;
+  if (mat.color.r < 0.99 || mat.color.g < 0.99 || mat.color.b < 0.99) return; // 고유 색이 있다
+  mat.color.set(t.color);
+  mat.roughness = t.roughness;
+  mat.metalness = 0;
+}
 
 /**
  * glb 든 프리미티브 폴백이든, 아래 규칙만 지키면 동일하게 동작한다.
@@ -44,7 +67,7 @@ export function createBodyModel(scene, model, opts = {}) {
   const ownMaterial = (mat, part) => {
     const cacheKey = part + '|' + mat.uuid;
     let cloned = matCache.get(cacheKey);
-    if (!cloned) { cloned = mat.clone(); matCache.set(cacheKey, cloned); }
+    if (!cloned) { cloned = mat.clone(); applyTissue(cloned, part); matCache.set(cacheKey, cloned); }
     return cloned;
   };
 
@@ -110,23 +133,50 @@ export function createBodyModel(scene, model, opts = {}) {
     root.updateWorldMatrix(true, true);
     snapToSurface(woundLocal, meshes.skin.length ? meshes.skin : partMeshes, root, t);
     // glb 에 WOUND 메시가 없으면 표식을 직접 놓는다.
+    // 실제 사입구처럼 — 작고 검붉은 구멍(납작한 타원체) + 그 둘레의 찰과륜.
+    // (예전엔 광택 나는 붉은 구슬이라 상처가 아니라 단추처럼 보였다.)
     const marker = new THREE.Mesh(
-      new THREE.SphereGeometry(0.024, 16, 12),
-      new THREE.MeshStandardMaterial({
-        color: lin(0x5c0d14), roughness: 0.5, emissive: lin(0x3d0910), emissiveIntensity: 1.4
-      })
+      new THREE.SphereGeometry(0.011, 16, 10),
+      new THREE.MeshStandardMaterial({ color: '#2a0507', roughness: 0.55, metalness: 0 })
     );
+    marker.scale.set(1, 1.15, 0.35);
     marker.name = 'WOUND_MARKER';
     marker.position.copy(woundLocal);
     marker.userData.part = 'wound';
     content.add(marker);
-    nodes.wound.push(marker);
+    // 찰과륜 — 총알이 피부를 밀고 들어가며 벗겨 낸 테두리. 바깥으로 갈수록 옅어진다.
+    const ring = new THREE.Mesh(
+      new THREE.CircleGeometry(0.03, 28),
+      new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -2,
+        uniforms: { uFade: { value: 1 } },
+        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+        fragmentShader: [
+          'varying vec2 vUv; uniform float uFade;',
+          'void main(){',
+          '  float d = length(vUv - 0.5) * 2.0;',
+          '  float collar = smoothstep(0.2, 0.42, d) * (1.0 - smoothstep(0.42, 1.0, d));',
+          '  float core = 1.0 - smoothstep(0.0, 0.38, d);',
+          '  vec3 col = mix(vec3(0.38, 0.10, 0.08), vec3(0.16, 0.02, 0.02), core);',
+          '  gl_FragColor = vec4(col, max(collar * 0.85, core * 0.9) * uFade);',
+          '}'
+        ].join('\n')
+      })
+    );
+    ring.position.copy(woundLocal);
+    ring.position.z -= 0.0025;
+    ring.userData.part = 'wound';
+    content.add(ring);
+    nodes.wound.push(marker, ring);
     meshes.wound.push(marker);
     boxes.wound = boxInSpace([marker], content);
   }
   const woundWorld = root.localToWorld(woundLocal.clone());
 
-  const woundGlow = glowSprite('rgba(226,72,64,1)', 0.34);
+  // 조준 단서용 글로우 — 상처 자체보다 눈에 띄면 안 되므로 작고 옅게.
+  const woundGlow = glowSprite('rgba(200,60,52,1)', 0.16);
+  woundGlow.material.opacity = 0.55;
   woundGlow.position.copy(woundLocal);
   content.add(woundGlow);
 
@@ -135,7 +185,7 @@ export function createBodyModel(scene, model, opts = {}) {
   // 계통과 같은 방식으로, 표면 밖까지 나오는 투명 구를 클릭 대상으로 둔다.
   const woundR = boxes.wound.getBoundingSphere(new THREE.Sphere()).radius;
   const woundHit = new THREE.Mesh(
-    new THREE.SphereGeometry(Math.max(woundR * 2.2, 0.05), 12, 8),
+    new THREE.SphereGeometry(Math.max(woundR * 2.2, 0.075), 12, 8),
     new THREE.MeshBasicMaterial({ visible: false })
   );
   woundHit.name = 'HIT_WOUND';
@@ -200,25 +250,31 @@ export function createBodyModel(scene, model, opts = {}) {
   for (const k of INTERNAL_PARTS) nodes[k].forEach((o) => { o.visible = false; });
 
   let opened = false;
+  const OPEN_OPACITY = 0.17;
+  const OPEN_MS = 1100;          // 표피가 걷히는 데 걸리는 시간
+  let openT = -1;                // 0~1 진행도, -1 = 아직 열지 않음
+  let bleedTarget = 0;
+  let lastT = 0;
 
+  /** 개복 — 표피가 한 프레임에 사라지지 않고 1초 남짓에 걸쳐 걷힌다. */
   function open() {
     if (opened) return;
     opened = true;
+    openT = 0;
     for (const mat of surfaceMats) {
       mat.transparent = true;
-      mat.opacity = 0.17;
       mat.depthWrite = false;
       mat.needsUpdate = true;
     }
-    // 17% 불투명이 된 몸이 실루엣 그림자를 그대로 드리우면 거짓말이 된다.
+    // 반투명이 된 몸이 실루엣 그림자를 그대로 드리우면 거짓말이 된다.
     // 게다가 그 그림자가 검안대에 찍혀 반투명한 몸 너머로 얼룩처럼 비쳐 보인다.
     for (const k of SURFACE_PARTS) meshes[k].forEach((m) => { m.castShadow = false; });
     for (const k of INTERNAL_PARTS) nodes[k].forEach((o) => { o.visible = true; });
   }
 
-  /** t: 0~1 — 총상에서부터 번져 나가는 출혈 반경. */
+  /** t: 0~1 — 총상에서부터 번져 나가는 출혈 반경. 값은 즉시가 아니라 서서히 따라간다. */
   function setBleed(t) {
-    bleedUniforms.uBleed.value = t * 1.95;
+    bleedTarget = t * 1.95;
   }
 
   /**
@@ -255,8 +311,36 @@ export function createBodyModel(scene, model, opts = {}) {
   }
 
   function update(t) {
-    const s = 0.34 * (1 + Math.sin(t * 0.0022) * 0.16);
+    const dt = lastT ? Math.min(t - lastT, 100) : 16;
+    lastT = t;
+    const s = 0.16 * (1 + Math.sin(t * 0.0022) * 0.16);
     woundGlow.scale.set(s, s, 1);
+
+    if (openT >= 0 && openT < 1) {
+      openT = Math.min(1, openT + dt / OPEN_MS);
+      const e = openT * openT * (3 - 2 * openT);                 // smoothstep
+      const op = openT >= 1 ? OPEN_OPACITY : 1 + (OPEN_OPACITY - 1) * e;
+      for (const mat of surfaceMats) mat.opacity = op;
+      woundGlow.material.opacity = 0.55 * (1 - e);
+      for (const o of nodes.wound) {
+        // 표피와 함께 걷힌다 — 남아 있으면 갈비뼈 위에 검은 원판이 떠 보인다
+        if (o.material?.uniforms?.uFade) o.material.uniforms.uFade.value = 1 - e * 0.85;
+        else if (o.material && o !== woundHit) {
+          o.material.transparent = true;
+          o.material.depthWrite = false;
+          o.material.opacity = 1 - e * 0.85;
+        }
+      }
+      if (openT >= 1) woundGlow.visible = false;
+    }
+
+    const b = bleedUniforms.uBleed;
+    if (b.value !== bleedTarget) {
+      // 하루치 번짐이 0.7초 남짓에 걸쳐 퍼진다
+      const k = 1 - Math.pow(0.004, dt / 1000);
+      b.value += (bleedTarget - b.value) * k;
+      if (Math.abs(bleedTarget - b.value) < 1e-3) b.value = bleedTarget;
+    }
   }
 
   /**
@@ -304,7 +388,8 @@ export function createBodyModel(scene, model, opts = {}) {
   return {
     source, root, content, missing, meshes, nodes, boxes,
     woundWorld, open, setBleed, pickPart, update, buildViews, aimPoints,
-    isOpened: () => opened
+    isOpened: () => opened,
+    isSettled: () => (openT < 0 || openT >= 1) && bleedUniforms.uBleed.value === bleedTarget
   };
 }
 
@@ -350,7 +435,7 @@ function patchBleed(mat, uniforms) {
           '#include <dithering_fragment>',
           'float bleedK = clamp((uBleed - distance(vBleedPos, uWound)) / 0.3, 0.0, 1.0);',
           'gl_FragColor.rgb = mix(gl_FragColor.rgb, uBlood, bleedK * 0.92);',
-          'gl_FragColor.rgb += vec3(0.32, 0.03, 0.05) * bleedK * 0.5;',
+          'gl_FragColor.rgb += vec3(0.32, 0.03, 0.05) * bleedK * 0.22;',
           'gl_FragColor.a = mix(gl_FragColor.a, min(1.0, gl_FragColor.a + 0.62), bleedK);'
         ].join('\n')
       );
