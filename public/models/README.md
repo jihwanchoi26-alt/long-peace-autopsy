@@ -1,5 +1,32 @@
 # body.glb 규약
 
+> 현재 `body.glb` 는 BodyParts3D / Z-Anatomy 파생물(CC BY-SA 4.0)이다.
+> 출처 표기와 라이선스는 [`ATTRIBUTION.md`](ATTRIBUTION.md), 원 고지문은 [`License.txt`](License.txt).
+> 이 파일을 다른 곳에 쓰거나 고쳐 배포할 때도 같은 표기와 CC BY-SA 를 유지해야 한다.
+
+## 현재 들어 있는 메시
+
+| 메시 | 내용 |
+| --- | --- |
+| `SKIN_TORSO`, `SKIN_LIMBS` | 표피 |
+| `HEART` | 심장 |
+| `BONE_SKULL` / `BONE_SPINE` / `BONE_THORAX` / `BONE_PELVIS` / `BONE_ARM_L·R` / `BONE_LEG_L·R` | 전신 골격 |
+| `NERVE_BRAIN` | 뇌줄기·소뇌·뇌신경 (대뇌 겉질은 라이선스 문제로 제외) |
+| `NERVE_CORD` / `NERVE_ARM_L·R` / `NERVE_LEG_L·R` | 척수와 말초신경 |
+
+## 다시 만들기
+
+```sh
+# 1) Draco 압축을 푼다 (PyPI 판 bpy 에는 Draco 브리지가 없다)
+npx @gltf-transform/cli copy body.glb raw/body.glb        # 기존 표피·심장
+npx @gltf-transform/cli copy skeletal.glb raw/skeletal.glb # Z-Anatomy
+npx @gltf-transform/cli copy nervous.glb raw/nervous.glb   # Z-Anatomy
+# 2) Blender(bpy 모듈 또는 blender -b -P)로 재조립
+python scripts/blender/build_body.py raw out.glb 110000 80000
+# 3) 다시 압축
+npx @gltf-transform/cli draco out.glb public/models/body.glb --quantize-position 14
+```
+
 이 폴더에 `body.glb` 를 놓으면 자동으로 마네킹을 대체한다.
 파일이 없으면 `src/scene/body/fallbackBody.js` 의 프리미티브 마네킹으로 폴백한다.
 
@@ -19,8 +46,9 @@
 순환계를 심장 하나로 모델링하는 경우가 많아 `HEART` 도 같은 부위로 받는다.
 
 - `VESSEL` / `BONE` / `NERVE` 는 개복 전까지 숨겨진다.
-- 계통끼리 영역이 겹쳐도 된다. 전신 골격처럼 큰 부위가 그 안의 심장·신경을 감싸는 경우,
-  클릭은 **바운딩박스가 더 작은(= 더 구체적인) 계통**이 가져간다.
+- 계통끼리 영역이 겹쳐도 된다. 조준은 실제 형상에 광선을 쏴서 고른다(three-mesh-bvh).
+  심장·신경은 뼈보다 앞이거나 뼈 표면 3cm 안쪽일 때 뼈보다 우선하고, 가는 신경은 뼈보다 앞에서
+  1.2cm 안으로 스치기만 해도 잡힌다. 아무 형상에도 안 맞으면 **메시별 바운딩박스가 가장 작은** 부위.
 - `WOUND` 메시가 없으면 좌흉부(`parts.js` 의 `WOUND_ANCHOR` — 가로는 몸통 박스 비율,
   높이는 신장 대비 비율)에 표식 구체를 자동 생성한다. 앞뒤 위치는 비율로 찍지 않고
   **표피에 광선을 쏘아 표면에 붙인다** — 비율로 찍으면 몸 안에 묻혀 보이지 않는다.

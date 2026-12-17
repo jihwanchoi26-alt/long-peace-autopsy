@@ -171,8 +171,11 @@ dev 서버에서는 `window.__autopsy` 로 `model`·`player`·`stage`·`S`·`api
   느린 프레임 비율도 함께 본다. `npm run perf` 로 실측할 수 있다.
 - **조준 성능.** 고해상도 glb(18만 삼각형 기준)에서는 레이캐스트 한 번이
   프레임 예산을 넘는다. 조준 판정을 프레임당 한 번으로 합치고, 부위 바운딩박스로
-  먼저 걸러 몸을 빗나간 광선은 메시 검사를 건너뛴다.
-  더 무거운 모델을 쓸 거라면 `three-mesh-bvh` 를 붙이는 것이 다음 수순이다.
+  먼저 걸러 몸을 빗나간 광선은 메시 검사를 건너뛴다. 전신 골격·신경계를 넣은 뒤로는
+  `three-mesh-bvh` 로 BVH 를 깔아 광선 한 번이 0.1ms 안팎이다.
+- **조준 우선순위.** 심장·신경은 뼈보다 앞이거나 뼈 표면 3cm 안쪽일 때만 뼈를 이긴다.
+  깊이를 안 보면 두개골을 겨눴는데 그 안의 뇌가, 척추를 겨눴는데 척수가 잡힌다.
+  가는 신경은 뼈보다 앞에서 1.2cm 안으로 스치기만 해도 잡는다.
 - **부위마다 자기 머티리얼을 갖는다.** glb 는 여러 부위가 머티리얼 하나를 공유하는
   일이 흔하다(실제로 받은 모델이 표피·뼈·심장·신경을 한 머티리얼로 썼다). 그대로 두면
   개복 때 표피를 반투명하게 만든 설정이 장기까지 투명하게 만들고, 출혈 색도 장기에
@@ -220,3 +223,16 @@ dev 서버에서는 `window.__autopsy` 로 `model`·`player`·`stage`·`S`·`api
 계통 히트박스와 같은 방식으로, 총상 지점에 표면 밖까지 나오는 투명 히트 스피어
 (`HIT_WOUND`)를 두어 해결했다. 총상 표식 자체도 비율로 찍지 않고 표피 표면에
 광선을 쏘아 붙인다 — 비율로 찍으면 모델에 따라 몸 안에 묻힌다.
+
+## 해부 모델 출처와 라이선스
+
+`public/models/body.glb` 는 BodyParts3D / Z-Anatomy 파생물이며 **CC BY-SA 4.0** 으로 배포한다.
+코드와 달리 이 모델 파일에는 아래 표기와 동일 조건 변경 허락(SA)이 따라간다.
+
+- "BodyParts3D - The Database Center for Life Science - CC-BY-SA 2.1 Japan"
+- "Z-Anatomy - The open source atlas of anatomy - CC-BY-SA 4.0"
+- "Cranial Nerves and Foramina - by University of Dundee, CAHID - CC-BY 4.0"
+
+같은 표기를 시작 화면에도 띄운다. 비상업 조건이 붙은 내이·신장 모델과 라이선스가 명시되지 않은
+대뇌 겉질·백질은 넣지 않았다. 자세한 내용은 [`public/models/ATTRIBUTION.md`](public/models/ATTRIBUTION.md),
+재조립 스크립트는 `scripts/blender/build_body.py`.

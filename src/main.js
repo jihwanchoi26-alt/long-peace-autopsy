@@ -252,7 +252,8 @@ function runAction() {
 }
 
 canvas.addEventListener('click', () => { if (mode === 'play' && !touch) player.lock(); });
-veil.addEventListener('click', () => {
+veil.addEventListener('click', (e) => {
+  if (e.target.closest('a')) return; // 출처 링크는 게임을 시작하지 않는다
   if (mode !== 'play') return;
   if (!touch) { player.lock(); return; }
   // 터치에는 포인터 락이 없다 — 안내막만 걷고, 되도록 전체 화면으로 띄운다

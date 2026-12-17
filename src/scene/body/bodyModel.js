@@ -1,10 +1,20 @@
 import * as THREE from 'three';
+import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { glowSprite } from '../textures.js';
 import { fitRadius } from '../framing.js';
 import {
   ALL_PARTS, INTERNAL_PARTS, SURFACE_PARTS, VIEW_ANGLES, WOUND_ANCHOR,
   boxInSpace, partKeyFor
 } from './parts.js';
+
+// 레이캐스트 가속(BVH). 실제 해부 메시는 수십만 삼각형이라, 이게 없으면 조준 한 번이
+// 프레임 예산을 넘는다. boundsTree 가 없는 메시는 three 기본 레이캐스트로 그대로 돈다.
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
+
+// 가는 신경·혈관은 정확히 맞히기 어렵다. 조준선이 이 거리(m) 안으로 스치면 맞힌 것으로 본다.
+const NEAR_MISS = 0.012;
+const SOFT_BEHIND_BONE = 0.03;
 
 const TARGET_HEIGHT = 1.74;   // 직립 기준 신장(m). 검안대 크기에 맞춘 값.
 // 산소가 빠진 정맥혈 — 형광빛이 아니라 검붉은 색이어야 피처럼 보인다
@@ -22,7 +32,15 @@ const TISSUE = {
   limbs:  { color: '#a09084', roughness: 0.68 },   // 말단은 조금 더 탁하고 어둡다
   bone:   { color: '#ddd3bd', roughness: 0.5 },    // 상아색
   vessel: { color: '#7c1c24', roughness: 0.38 },   // 심장·혈관 — 젖은 근육
-  nerve:  { color: '#d9c48a', roughness: 0.45 }    // 신경·척수 — 노르스름한 백색
+  nerve:  { color: '#d9c48a', roughness: 0.45 },   // 말초신경·척수 — 노르스름한 백색
+  brain:  { color: '#b9a49a', roughness: 0.55 }    // 뇌간·소뇌 — 회분홍
+};
+/** 같은 부위 안에서도 색을 달리할 메시(접두사) → 톤 키 */
+const TONE_BY_NAME = [['NERVE_BRAIN', 'brain']];
+const toneFor = (part, name) => {
+  const n = (name || '').toUpperCase();
+  for (const [prefix, tone] of TONE_BY_NAME) if (n.startsWith(prefix)) return tone;
+  return part;
 };
 function applyTissue(mat, part) {
   const t = TISSUE[part];
@@ -64,10 +82,10 @@ export function createBodyModel(scene, model, opts = {}) {
   // 만든 설정이 장기까지 투명하게 만들고, 출혈 색도 장기에 번진다.
   // 그래서 부위마다 자기 머티리얼을 갖게 복제한다(같은 부위 안에서는 계속 공유).
   const matCache = new Map();
-  const ownMaterial = (mat, part) => {
-    const cacheKey = part + '|' + mat.uuid;
+  const ownMaterial = (mat, part, tone = part) => {
+    const cacheKey = tone + '|' + mat.uuid;
     let cloned = matCache.get(cacheKey);
-    if (!cloned) { cloned = mat.clone(); applyTissue(cloned, part); matCache.set(cacheKey, cloned); }
+    if (!cloned) { cloned = mat.clone(); applyTissue(cloned, tone); matCache.set(cacheKey, cloned); }
     return cloned;
   };
 
@@ -78,9 +96,10 @@ export function createBodyModel(scene, model, opts = {}) {
     if (o.isMesh) {
       o.castShadow = o.receiveShadow = true;
       o.userData.part = key;
+      const tone = toneFor(key, o.name);
       o.material = Array.isArray(o.material)
-        ? o.material.map((mat) => ownMaterial(mat, key))
-        : ownMaterial(o.material, key);
+        ? o.material.map((mat) => ownMaterial(mat, key, tone))
+        : ownMaterial(o.material, key, tone);
       // 손으로 만든 해부 모델은 미러링한 반쪽의 노멀/와인딩이 뒤집힌 경우가 흔하다.
       // FrontSide 로 두면 그 반쪽이 통째로 컬링돼 사라지고 그림자만 남는다.
       // 시신은 모든 각도에서 들여다보는 대상이라 양면으로 그리는 편이 안전하다.
@@ -195,28 +214,39 @@ export function createBodyModel(scene, model, opts = {}) {
   content.add(woundHit);
 
   // ── 5. 계통 히트박스 (얇은 관·뼈를 클릭 가능하게) ─────
+  // 부위 전체가 아니라 메시마다 만든다. 해부 모델은 신경계가 팔다리 끝까지 퍼져 있어
+  // 부위 전체 박스는 골격 박스와 거의 같아진다 — 그러면 어느 쪽을 조준했는지 가릴 수 없다.
+  // 이 박스들은 실제 형상에 맞지 않았을 때의 마지막 수단이다(pickPart 참고).
   const hitboxes = [];
+  const internalMeshes = [];
   for (const k of INTERNAL_PARTS) {
-    if (!boxes[k]) continue;
-    const b = boxes[k].clone().expandByScalar(0.02);
-    const size = b.getSize(new THREE.Vector3());
-    const center = b.getCenter(new THREE.Vector3());
-    const hit = new THREE.Mesh(
-      new THREE.BoxGeometry(
-        Math.max(size.x, 0.12), Math.max(size.y, 0.12), Math.max(size.z, 0.12)
-      ),
-      new THREE.MeshBasicMaterial({ visible: false }) // 보이지 않지만 레이캐스트는 된다
-    );
-    hit.name = 'HIT_' + k.toUpperCase();
-    hit.position.copy(center);
-    hit.userData.part = k;
-    hit.userData.hit = true;
-    // 계통끼리 박스가 겹칠 때(전신 골격이 심장을 감싸는 식) 더 좁은 쪽을 고르기 위한 기준.
-    // 패딩 전 부피를 써서 최소 크기 보정이 순위를 흔들지 않게 한다.
-    const s0 = boxes[k].getSize(new THREE.Vector3());
-    hit.userData.vol = Math.max(s0.x, 1e-4) * Math.max(s0.y, 1e-4) * Math.max(s0.z, 1e-4);
-    content.add(hit);
-    hitboxes.push(hit);
+    for (const m of meshes[k]) {
+      internalMeshes.push(m);
+      const mb = boxInSpace([m], content);
+      const b = mb.clone().expandByScalar(0.02);
+      const size = b.getSize(new THREE.Vector3());
+      const center = b.getCenter(new THREE.Vector3());
+      const hit = new THREE.Mesh(
+        new THREE.BoxGeometry(
+          Math.max(size.x, 0.12), Math.max(size.y, 0.12), Math.max(size.z, 0.12)
+        ),
+        new THREE.MeshBasicMaterial({ visible: false }) // 보이지 않지만 레이캐스트는 된다
+      );
+      hit.name = 'HIT_' + (m.name || k).toUpperCase();
+      hit.position.copy(center);
+      hit.userData.part = k;
+      hit.userData.hit = true;
+      // 박스가 겹칠 때(골격이 심장을 감싸는 식) 더 좁은 쪽을 고르기 위한 기준.
+      // 패딩 전 부피를 써서 최소 크기 보정이 순위를 흔들지 않게 한다.
+      const s0 = mb.getSize(new THREE.Vector3());
+      hit.userData.vol = Math.max(s0.x, 1e-4) * Math.max(s0.y, 1e-4) * Math.max(s0.z, 1e-4);
+      content.add(hit);
+      hitboxes.push(hit);
+    }
+  }
+  // 실제 형상 레이캐스트용 BVH — 표피와 계통 모두
+  for (const k of [...SURFACE_PARTS, ...INTERNAL_PARTS]) {
+    for (const m of meshes[k]) if (m.geometry && !m.geometry.boundsTree) m.geometry.computeBoundsTree();
   }
 
   // 픽 사전 검사용 월드 바운딩박스. root 변환은 고정이라 한 번만 만들면 된다.
@@ -278,11 +308,45 @@ export function createBodyModel(scene, model, opts = {}) {
   }
 
   /**
+   * 조준선이 meshList 의 형상을 radius 안으로 스치는가. 스친다면 광선 위의 거리를 돌려준다.
+   * (BVH shapecast — 광선을 6m 선분으로 보고 삼각형과의 최단 거리를 잰다)
+   */
+  const _inv = new THREE.Matrix4();
+  const _seg = new THREE.Line3();
+  const _box = new THREE.Box3();
+  const _p1 = new THREE.Vector3(), _p2 = new THREE.Vector3();
+  const _localRay = new THREE.Ray();
+  function nearMiss(ray, mesh, radius) {
+    const bvh = mesh.geometry.boundsTree;
+    if (!bvh || !mesh.visible) return Infinity;
+    _inv.copy(mesh.matrixWorld).invert();
+    const scale = mesh.matrixWorld.getMaxScaleOnAxis();
+    const r = radius / scale;
+    _localRay.copy(ray).applyMatrix4(_inv);
+    _seg.start.copy(_localRay.origin);
+    _seg.end.copy(_localRay.origin).addScaledVector(_localRay.direction, 6 / scale);
+    let best = Infinity;
+    bvh.shapecast({
+      intersectsBounds: (box) => _localRay.intersectsBox(_box.copy(box).expandByScalar(r)),
+      intersectsTriangle: (tri) => {
+        if (tri.closestPointToSegment(_seg, _p1, _p2) <= r) {
+          best = Math.min(best, _p2.distanceTo(_seg.start) * scale);
+        }
+        return false;
+      }
+    });
+    return best;
+  }
+
+  /**
    * 레이가 맞은 부위 키를 돌려준다. 단순 최근접이 아니라 우선순위로 고른다.
-   *   1) 총상 — 작고 중요한 표적이라 항상 최우선
+   *   1) 총상 — 외표검사 단계에서는 항상 최우선
    *   2) 개복 후에는 계통이 표피보다 우선(표피가 17% 불투명이라 눈에 보이는 건 계통이다).
-   *      계통끼리 겹치면 바운딩박스가 작은 = 더 구체적인 쪽이 이긴다.
-   *      전신 골격 박스가 그 안의 심장·신경을 삼키는 것을 막기 위한 규칙이다.
+   *      ① 실제 형상을 쏜다. 심장·신경이 뼈보다 앞이거나 뼈 표면 3cm 안쪽이면 우선한다 —
+   *         뼈 옆으로 지나는 신경은 잡히되, 두개골 너머 뇌·척추 뒤 척수는 잡히지 않는다.
+   *      ② 형상에 안 맞았어도 가는 신경·혈관을 뼈보다 앞에서 1.2cm 안으로 스쳤으면 그것으로 본다.
+   *      ③ 그다음이 뼈 형상.
+   *      ④ 아무것도 안 맞았으면 메시별 히트박스 중 가장 작은 것.
    *   3) 그 밖에는 표피/사지
    */
   function pickPart(raycaster, stageNo) {
@@ -290,17 +354,42 @@ export function createBodyModel(scene, model, opts = {}) {
     // 붙어 있는 심장을 영영 조준할 수 없다(해부학적으로 겹쳐 있다).
     if (stageNo === 0 && raycaster.intersectObject(woundHit, false).length) return 'wound';
 
-    if (stageNo >= 1 && hitboxes.length) {
-      const hits = raycaster.intersectObjects(hitboxes, false);
+    if (stageNo >= 1 && internalMeshes.length) {
+      const near = [];
+      for (const k of INTERNAL_PARTS) {
+        if (worldBoxes[k] && raycaster.ray.intersectsBox(_box.copy(worldBoxes[k]).expandByScalar(NEAR_MISS))) {
+          near.push(...meshes[k]);
+        }
+      }
+      if (near.length) {
+        raycaster.firstHitOnly = false;
+        const hits = raycaster.intersectObjects(near, false);
+        const bone = hits.find((h) => h.object.userData.part === 'bone');
+        const boneDist = bone ? bone.distance : Infinity;
+        // 눈에 보이는 뼈를 겨눴는데 그 뒤 깊숙한 뇌·척수가 잡히면 안 된다.
+        // 뼈 표면 바로 뒤(3cm 안)까지만 연조직을 우선한다 — 뼈를 감싸고 지나가는 신경 정도.
+        const soft = hits.find((h) => h.object.userData.part !== 'bone');
+        if (soft && soft.distance < boneDist + SOFT_BEHIND_BONE) return soft.object.userData.part;
+        // 형상에 맞지 않았어도 뼈보다 앞에서 스친 신경·혈관. 실제로 뼈를 맞혔다면
+        // 근처를 스친 것만으로 뼈를 이기지 않는다 — 두개골을 겨눴는데 '신경'이 뜨면 안 된다.
+        let grazed = null, grazedAt = Infinity;
+        for (const m of near) {
+          if (m.userData.part === 'bone') continue;
+          const d = nearMiss(raycaster.ray, m, NEAR_MISS);
+          if (d < grazedAt) { grazedAt = d; grazed = m.userData.part; }
+        }
+        if (grazed && grazedAt < boneDist - 0.005) return grazed;
+        if (hits.length) return hits[0].object.userData.part;
+      }
+      const boxHits = raycaster.intersectObjects(hitboxes, false);
       let best = null;
-      for (const h of hits) {
+      for (const h of boxHits) {
         if (!best || h.object.userData.vol < best.userData.vol) best = h.object;
       }
       if (best) return best.userData.part;
     }
 
-    // 표피는 실제 지오메트리를 쏜다. 고해상도 glb 는 이 비용이 크므로,
-    // 먼저 바운딩박스로 걸러 몸을 빗나간 광선은 메시 검사를 아예 건너뛴다.
+    // 표피는 실제 지오메트리를 쏜다. 먼저 바운딩박스로 걸러 몸을 빗나간 광선은 메시 검사를 건너뛴다.
     const surface = meshes.wound.slice();
     for (const k of SURFACE_PARTS) {
       if (worldBoxes[k] && raycaster.ray.intersectsBox(worldBoxes[k])) surface.push(...meshes[k]);
@@ -344,9 +433,9 @@ export function createBodyModel(scene, model, opts = {}) {
   }
 
   /**
-   * 그 부위를 조준할 만한 월드 좌표 후보들.
-   * 계통끼리 영역이 겹치므로(전신 골격 안에 심장, 심장 박스 안에 척수 중심)
-   * 바운딩박스 중심 하나로는 부족하다 — 상하좌우로도 흩어 놓는다.
+   * 그 부위를 조준할 만한 월드 좌표 후보들 — 자동 검증용.
+   * 계통끼리 영역이 겹치므로(골격 안에 심장, 뼈 옆에 신경) 박스 중심 하나로는 부족하다.
+   * 박스 중심 몇 곳과, 그 부위 메시의 실제 정점을 고르게 뽑아 쓴다.
    */
   function aimPoints(part) {
     const b = boxes[part];
@@ -357,9 +446,19 @@ export function createBodyModel(scene, model, opts = {}) {
       [0, 0, 0], [0, 0.34, 0], [0, -0.34, 0], [0, 0.44, 0], [0, -0.44, 0],
       [0.3, 0, 0], [-0.3, 0, 0], [0, 0.2, 0.3], [0, -0.2, -0.3]
     ];
-    return offs.map(([fx, fy, fz]) => root.localToWorld(
+    const pts = offs.map(([fx, fy, fz]) => root.localToWorld(
       new THREE.Vector3(c.x + fx * s.x, c.y + fy * s.y, c.z + fz * s.z)
     ));
+    const v = new THREE.Vector3();
+    for (const m of meshes[part]) {
+      const pos = m.geometry?.attributes?.position;
+      if (!pos) continue;
+      const step = Math.max(1, Math.floor(pos.count / 24));
+      for (let i = 0; i < pos.count; i += step) {
+        pts.push(m.localToWorld(v.fromBufferAttribute(pos, i)).clone());
+      }
+    }
+    return pts;
   }
 
   /** 바운딩박스에서 카메라 프리셋을 만든다. 종횡비가 바뀌면 다시 부르면 된다. */

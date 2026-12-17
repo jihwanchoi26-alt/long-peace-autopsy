@@ -13,7 +13,8 @@
     "postinstall": "node scripts/copy-draco.mjs"
   },
   "dependencies": {
-    "three": "^0.170.0"
+    "three": "^0.170.0",
+    "three-mesh-bvh": "^0.8.3"
   },
   "devDependencies": {
     "puppeteer-core": "^23.10.0",
